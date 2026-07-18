@@ -1,0 +1,87 @@
+name: Bug report
+description: Report a reproducible problem with FastX Image Bridge
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove private hostnames, usernames, paths, fingerprints, authentication output, Xauthority data, and clipboard content before submitting.
+        Security vulnerabilities must be reported through a private security advisory, not this form.
+  - type: dropdown
+    id: windows-version
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10
+        - Windows Server
+        - Other supported Windows environment
+    validations:
+      required: true
+  - type: input
+    id: dotnet-version
+    attributes:
+      label: .NET version
+      description: Output of dotnet --info or the installed .NET 8 Desktop Runtime version.
+    validations:
+      required: true
+  - type: input
+    id: putty-version
+    attributes:
+      label: PuTTY and Plink version
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Remote Python version
+    validations:
+      required: true
+  - type: input
+    id: fastx-version
+    attributes:
+      label: FastX version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Provide the smallest repeatable sequence, using sanitized values.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Sanitized configuration summary
+      description: Describe automatic or explicit display selection and relevant options. Do not paste settings.json.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: Include only the minimum payload-free lines needed to diagnose the problem.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I removed credentials, hostnames, usernames, private paths, fingerprints, Xauthority data, and clipboard content.
+          required: true
+        - label: I searched existing issues and confirmed this is not a public security report.
+          required: true

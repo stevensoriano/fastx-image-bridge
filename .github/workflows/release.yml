@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify and publish unsigned release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Release tag must match vMAJOR.MINOR.PATCH exactly."
+          }
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Test public-source policy
+        run: pwsh -NoProfile -File scripts/test-verify-public-source.ps1
+
+      - name: Verify public source
+        run: pwsh -NoProfile -File scripts/verify-public-source.ps1
+
+      - name: Test NuGet vulnerability gate
+        run: pwsh -NoProfile -File scripts/test-audit-vulnerable-packages.ps1
+
+      - name: Test release packaging
+        run: pwsh -NoProfile -File scripts/test-package-release.ps1
+
+      - name: Restore
+        run: dotnet restore FastXImageBridge.sln -r win-x64
+
+      - name: Run .NET self-tests
+        run: dotnet run --project tests/FastXImageBridge.SelfTests -c Release --no-restore
+
+      - name: Run Python tests
+        run: python cluster/test_x11_image_bridge.py
+
+      - name: Compile Python sources
+        run: python -m py_compile cluster/x11-image-bridge cluster/test_x11_image_bridge.py
+
+      - name: Build
+        run: dotnet build FastXImageBridge.sln -c Release --no-restore
+
+      - name: Verify formatting
+        run: dotnet format FastXImageBridge.sln --verify-no-changes --no-restore
+
+      - name: Audit NuGet vulnerabilities
+        run: pwsh -NoProfile -File scripts/audit-vulnerable-packages.ps1 -Solution FastXImageBridge.sln
+
+      - name: Publish framework-dependent build
+        run: dotnet publish src/FastXImageBridge/FastXImageBridge.csproj -c Release -r win-x64 --self-contained false --no-restore -o artifacts/fd
+
+      - name: Publish self-contained build
+        run: dotnet publish src/FastXImageBridge/FastXImageBridge.csproj -c Release -r win-x64 --self-contained true --no-restore -o artifacts/sc
+
+      - name: Package release archives
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/package-release.ps1 `
+            -Tag $env:GITHUB_REF_NAME `
+            -FrameworkDependentPath artifacts/fd `
+            -SelfContainedPath artifacts/sc `
+            -OutputPath artifacts/release
+
+      - name: Create release notes
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $notes = @"
+          ## FastX Image Bridge $version
+
+          > [!WARNING]
+          > **The Windows release artifacts are unsigned.** Verify the SHA-256 checksum before running either build.
+
+          - `fastx-image-bridge-$($version.Substring(1))-win-x64-framework-dependent.zip` requires the .NET 8 Desktop Runtime.
+          - `fastx-image-bridge-$($version.Substring(1))-win-x64-self-contained.zip` includes the .NET runtime.
+
+          Verify after downloading all three release files:
+
+          ~~~powershell
+          Get-FileHash .\fastx-image-bridge-*.zip -Algorithm SHA256
+          Get-Content .\SHA256SUMS.txt
+          ~~~
+          "@
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) 'release-notes.md'),
+            $notes.TrimStart() + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME `
+            artifacts/release/*.zip artifacts/release/SHA256SUMS.txt `
+            --verify-tag `
+            --title "FastX Image Bridge $env:GITHUB_REF_NAME" `
+            --notes-file release-notes.md

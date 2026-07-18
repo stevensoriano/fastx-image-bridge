@@ -1,0 +1,12 @@
+{
+  "Configured": false,
+  "PlinkPath": "C:\\Program Files\\PuTTY\\plink.exe",
+  "Host": "fastx.example.com",
+  "User": "bridge-user",
+  "HostKeyFingerprint": "ssh-ed25519 255 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "RemotePython": "/usr/bin/python3",
+  "RemoteHelper": "/usr/local/bin/x11-image-bridge",
+  "AutoDiscoverDisplay": true,
+  "RemoteDisplay": "",
+  "RemoteXauthority": ""
+}

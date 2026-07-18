@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <RootNamespace>FastXImageBridge</RootNamespace>
+    <AssemblyName>FastXImageBridge</AssemblyName>
+    <Authors>Steven Soriano</Authors>
+    <Company>Steven Soriano</Company>
+    <Product>FastX Image Bridge</Product>
+    <Description>Bidirectional PNG clipboard synchronization for FastX sessions over a persistent SSH connection.</Description>
+    <Copyright>Copyright © Steven Soriano</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/stevensoriano/fastx-image-bridge</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+</Project>

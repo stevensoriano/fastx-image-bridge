@@ -1,0 +1,771 @@
+#!/usr/bin/env python3
+"""Bidirectional PNG/X11 endpoint for a separately built Windows SSH bridge.
+Requires Python 3.10+.
+
+The binary protocol is intentionally tiny and auditable:
+
+    8-byte magic ``FXIMG001``
+    4-byte unsigned big-endian PNG length
+    32-byte SHA-256 digest
+    PNG bytes
+
+Only stdio is used for transport. Diagnostics go to stderr and never include
+clipboard payloads. This helper is inert unless explicitly started with
+``--stdio``; it is not a FastX plugin and is not installed as an autostart job.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import itertools
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+MAGIC = b"FXIMG001"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+HEADER = struct.Struct("!8sI32s")
+DEFAULT_MAX_BYTES = 50 * 1024 * 1024
+MAX_DIMENSION = 16_384
+MAX_PIXELS = 100_000_000
+MAX_XAUTHORITY_BYTES = 1024 * 1024
+MAX_XAUTHORITY_RECORDS = 256
+MAX_FASTX_AUTHORITIES = 32
+XAUTH_COOKIE_NAME = b"MIT-MAGIC-COOKIE-1"
+X11_SOCKET_DIR = Path("/tmp/.X11-unix")
+DEFAULT_LOG_FILE = Path.home() / ".local" / "state" / "x11-image-bridge" / "bridge.log"
+DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 5
+
+
+_LOGGER = logging.getLogger("x11-image-bridge")
+_LOGGER.setLevel(logging.INFO)
+_LOGGER.propagate = False
+
+
+class ProtocolError(RuntimeError):
+    """Raised for a malformed or unsafe bridge frame."""
+
+
+class OutputTooLarge(RuntimeError):
+    """Raised before an X11 clipboard read can exceed its configured cap."""
+
+
+class XclipProcessError(RuntimeError):
+    """Controlled metadata for a nonzero xclip child exit."""
+
+    def __init__(self, operation: str, category: str, return_code: int) -> None:
+        self.operation = operation
+        self.category = category
+        self.return_code = return_code
+        super().__init__(
+            "xclip failed: "
+            f"operation={operation} category={category} return_code={return_code}"
+        )
+
+
+class StopRequested(RuntimeError):
+    """Raised internally when shutdown interrupts a transport read."""
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Render one payload-free structured event per line."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        document = {
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "level": record.levelname,
+            "event": record.bridge_event,
+        }
+        document.update(record.bridge_fields)
+        return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
+def shutdown_logging() -> None:
+    """Flush and close bridge-owned handlers."""
+
+    for handler in tuple(_LOGGER.handlers):
+        _LOGGER.removeHandler(handler)
+        handler.flush()
+        handler.close()
+
+
+def configure_logging(
+    log_file: str | Path = DEFAULT_LOG_FILE,
+    *,
+    max_bytes: int = DEFAULT_LOG_MAX_BYTES,
+    backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
+    stderr_stream=None,
+) -> logging.Logger:
+    """Configure stderr plus bounded rotating JSON-lines diagnostics."""
+
+    if max_bytes <= 0:
+        raise ValueError("log max_bytes must be positive")
+    if backup_count < 1:
+        raise ValueError("log backup_count must be at least one")
+
+    shutdown_logging()
+    path = Path(log_file).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    formatter = JsonLogFormatter()
+
+    stderr_handler = logging.StreamHandler(
+        sys.stderr if stderr_stream is None else stderr_stream
+    )
+    stderr_handler.setFormatter(formatter)
+    _LOGGER.addHandler(stderr_handler)
+
+    file_handler = RotatingFileHandler(
+        path,
+        maxBytes=max_bytes,
+        backupCount=backup_count,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    _LOGGER.addHandler(file_handler)
+    return _LOGGER
+
+
+def log_event(event: str, *, level: int = logging.INFO, **fields) -> None:
+    """Log controlled metadata; binary values are rejected by construction."""
+
+    safe_fields = {}
+    for name, value in fields.items():
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            raise TypeError(f"binary log field is forbidden: {name}")
+        if isinstance(value, Path):
+            value = str(value)
+        if value is not None and not isinstance(value, (str, int, float, bool)):
+            raise TypeError(f"unsupported log field type for {name}")
+        safe_fields[name] = value
+    _LOGGER.log(
+        level,
+        event,
+        extra={"bridge_event": event, "bridge_fields": safe_fields},
+    )
+
+
+def log_frame(event: str, png: bytes, digest: bytes | None = None) -> None:
+    """Log frame metadata without retaining or rendering its PNG bytes."""
+
+    frame_digest = digest if digest is not None else hashlib.sha256(png).digest()
+    log_event(event, byte_count=len(png), sha256=frame_digest.hex()[:16])
+
+
+def read_exact(stream, size: int, stop_event=None) -> bytes | None:
+    data = bytearray()
+    while len(data) < size:
+        if stop_event is not None:
+            if stop_event.is_set():
+                raise StopRequested("transport read stopped")
+            try:
+                readable, _, _ = select.select([stream], [], [], 0.25)
+            except InterruptedError:
+                continue
+            if not readable:
+                continue
+            chunk = os.read(stream.fileno(), size - len(data))
+        else:
+            chunk = stream.read(size - len(data))
+        if not chunk:
+            if not data:
+                return None
+            raise ProtocolError(f"truncated frame: wanted {size}, received {len(data)}")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def parse_png_dimensions(png: bytes) -> tuple[int, int]:
+    """Parse and validate the PNG signature and complete first IHDR chunk."""
+
+    if len(png) < 33:
+        raise ProtocolError("PNG IHDR chunk is truncated")
+    if png[:8] != PNG_MAGIC:
+        raise ProtocolError("PNG signature is invalid")
+    ihdr_length = struct.unpack("!I", png[8:12])[0]
+    if ihdr_length != 13:
+        raise ProtocolError("PNG IHDR chunk length is invalid")
+    if png[12:16] != b"IHDR":
+        raise ProtocolError("first PNG chunk is not IHDR")
+    width, height = struct.unpack("!II", png[16:24])
+    if width == 0 or width > MAX_DIMENSION:
+        raise ProtocolError(f"PNG width is outside 1..{MAX_DIMENSION}")
+    if height == 0 or height > MAX_DIMENSION:
+        raise ProtocolError(f"PNG height is outside 1..{MAX_DIMENSION}")
+    if width * height > MAX_PIXELS:
+        raise ProtocolError(f"PNG pixel count exceeds {MAX_PIXELS}")
+    return width, height
+
+
+def validate_png(png: bytes, max_bytes: int) -> tuple[int, int]:
+    """Validate encoded size and IHDR resource bounds before X11 use."""
+
+    effective_cap = min(max_bytes, DEFAULT_MAX_BYTES)
+    if len(png) == 0 or len(png) > effective_cap:
+        raise ProtocolError(
+            f"unsafe PNG length: {len(png)} (cap {effective_cap})"
+        )
+    return parse_png_dimensions(png)
+
+
+def encode_frame(png: bytes) -> bytes:
+    validate_png(png, DEFAULT_MAX_BYTES)
+    digest = hashlib.sha256(png).digest()
+    return HEADER.pack(MAGIC, len(png), digest) + png
+
+
+def decode_frame(stream, max_bytes: int, stop_event=None) -> tuple[bytes, bytes] | None:
+    raw_header = read_exact(stream, HEADER.size, stop_event)
+    if raw_header is None:
+        return None
+    magic, length, expected_digest = HEADER.unpack(raw_header)
+    if magic != MAGIC:
+        raise ProtocolError("bad frame magic")
+    effective_cap = min(max_bytes, DEFAULT_MAX_BYTES)
+    if length == 0 or length > effective_cap:
+        raise ProtocolError(f"unsafe PNG length: {length} (cap {effective_cap})")
+    png = read_exact(stream, length, stop_event)
+    if png is None:
+        raise ProtocolError("missing PNG body")
+    actual_digest = hashlib.sha256(png).digest()
+    if actual_digest != expected_digest:
+        raise ProtocolError("frame SHA-256 mismatch")
+    validate_png(png, max_bytes)
+    return png, actual_digest
+
+
+def command_works(command: list[str], env: dict[str, str]) -> bool:
+    try:
+        result = subprocess.run(
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _read_xauthority_field(data: bytes, offset: int) -> tuple[bytes, int]:
+    if offset + 2 > len(data):
+        raise RuntimeError("Xauthority record has a truncated field length")
+    length = struct.unpack_from("!H", data, offset)[0]
+    offset += 2
+    end = offset + length
+    if end > len(data):
+        raise RuntimeError("Xauthority record has a truncated field")
+    return data[offset:end], end
+
+
+def read_xauthority_displays(authority: Path) -> list[int]:
+    """Return bounded numeric displays without exposing authentication cookies."""
+
+    try:
+        size = authority.stat().st_size
+    except OSError as exc:
+        raise RuntimeError("Xauthority file is not readable") from exc
+    if size > MAX_XAUTHORITY_BYTES:
+        raise RuntimeError("Xauthority file exceeds the size limit")
+    try:
+        with authority.open("rb") as stream:
+            data = stream.read(MAX_XAUTHORITY_BYTES + 1)
+    except OSError as exc:
+        raise RuntimeError("Xauthority file is not readable") from exc
+    if len(data) > MAX_XAUTHORITY_BYTES:
+        raise RuntimeError("Xauthority file exceeds the size limit")
+
+    displays: list[int] = []
+    offset = 0
+    records = 0
+    while offset < len(data) and records < MAX_XAUTHORITY_RECORDS:
+        if offset + 2 > len(data):
+            raise RuntimeError("Xauthority record has a truncated family")
+        struct.unpack_from("!H", data, offset)[0]
+        offset += 2
+        _, offset = _read_xauthority_field(data, offset)
+        display_number, offset = _read_xauthority_field(data, offset)
+        name, offset = _read_xauthority_field(data, offset)
+        cookie, offset = _read_xauthority_field(data, offset)
+        records += 1
+        if (
+            name == XAUTH_COOKIE_NAME
+            and cookie
+            and display_number
+            and display_number.isdigit()
+        ):
+            try:
+                displays.append(int(display_number))
+            except ValueError:
+                continue
+    return displays
+
+
+def _authority_mtime(authority: Path) -> float:
+    try:
+        return authority.stat().st_mtime
+    except OSError:
+        return float("-inf")
+
+
+def is_x11_socket(path: Path) -> bool:
+    try:
+        return path.is_socket()
+    except OSError:
+        return False
+
+
+def _discover_fastx_environment(
+    env: dict[str, str], home: Path
+) -> dict[str, str] | None:
+    resolved_home = home.resolve()
+    fastx_root = (resolved_home / ".fastx_server").resolve()
+    if not fastx_root.is_relative_to(resolved_home):
+        return None
+    authorities = sorted(
+        itertools.islice(
+            fastx_root.glob("*/sessions/*/authority"), MAX_FASTX_AUTHORITIES
+        ),
+        key=_authority_mtime,
+        reverse=True,
+    )
+
+    for authority in authorities:
+        try:
+            resolved_authority = authority.resolve()
+            if not resolved_authority.is_relative_to(fastx_root):
+                continue
+            displays = read_xauthority_displays(resolved_authority)
+        except (OSError, RuntimeError):
+            continue
+        for display_number in displays:
+            if not is_x11_socket(X11_SOCKET_DIR / f"X{display_number}"):
+                continue
+            candidate = env.copy()
+            candidate["DISPLAY"] = f":{display_number}"
+            candidate["XAUTHORITY"] = str(resolved_authority)
+            if command_works(["xdpyinfo"], candidate):
+                return candidate
+    return None
+
+
+def resolve_x11_environment(display: str | None, xauthority: str | None) -> dict[str, str]:
+    env = os.environ.copy()
+    explicit_selection = display is not None or xauthority is not None
+
+    if display is not None:
+        if not display:
+            raise RuntimeError("requested DISPLAY is empty")
+        env["DISPLAY"] = display
+    if xauthority is not None:
+        if not xauthority:
+            raise RuntimeError("requested XAUTHORITY is empty")
+        env["XAUTHORITY"] = xauthority
+
+    if explicit_selection:
+        selected_display = env.get("DISPLAY")
+        if not selected_display:
+            raise RuntimeError(
+                "explicit X11 configuration requires a DISPLAY value"
+            )
+        if command_works(["xdpyinfo"], env):
+            return env
+        raise RuntimeError(
+            f"requested DISPLAY is not usable: {selected_display}"
+        )
+
+    if env.get("DISPLAY") and command_works(["xdpyinfo"], env):
+        return env
+
+    discovered = _discover_fastx_environment(env, Path.home())
+    if discovered is not None:
+        return discovered
+    raise RuntimeError(
+        "no usable X11 session found; provide explicit configuration "
+        "with --display and --xauthority"
+    )
+
+
+class X11ImageBridge:
+    def __init__(
+        self,
+        *,
+        xclip: str,
+        env: dict[str, str],
+        poll_seconds: float,
+        max_bytes: int,
+    ) -> None:
+        self.xclip = xclip
+        self.env = env
+        self.poll_seconds = poll_seconds
+        self.max_bytes = max_bytes
+        self.stop = threading.Event()
+        self.clipboard_lock = threading.Lock()
+        self.state_lock = threading.Lock()
+        # suppress_next_hash is a one-shot token for the clipboard value just
+        # received from the transport.  A permanent "seen hash" set would
+        # incorrectly suppress a legitimate A -> B -> A user sequence.
+        self.suppress_next_hash: bytes | None = None
+        self.last_observed_hash: bytes | None = None
+        self.shutdown_reason = "running"
+
+    def request_stop(self, reason: str) -> None:
+        if not self.stop.is_set():
+            self.shutdown_reason = reason
+        self.stop.set()
+
+    def _xclip(
+        self,
+        target: str,
+        *,
+        output: bool,
+        data: bytes | None = None,
+        max_output_bytes: int | None = None,
+    ) -> bytes:
+        operation = "read" if output else "write"
+        category = {
+            "TARGETS": "targets",
+            "image/png": "image_png",
+        }.get(target, "other")
+        command = [self.xclip, "-selection", "clipboard", "-target", target]
+        command.append("-out" if output else "-in")
+        try:
+            # When xclip takes ownership it forks a long-lived child. That
+            # child inherits file descriptors, so using stderr=PIPE for an
+            # input operation makes subprocess.communicate wait forever for
+            # EOF. A temporary file isolates untrusted child stderr from all
+            # bridge diagnostics without that pipe-lifetime trap.
+            if output:
+                with tempfile.TemporaryFile() as error_file:
+                    process = subprocess.Popen(
+                        command,
+                        env=self.env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=error_file,
+                    )
+                    assert process.stdout is not None
+                    captured = bytearray()
+                    deadline = time.monotonic() + 15
+                    overflow = False
+                    try:
+                        while True:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise subprocess.TimeoutExpired(command, 15)
+                            readable, _, _ = select.select(
+                                [process.stdout], [], [], min(remaining, 0.25)
+                            )
+                            if not readable:
+                                continue
+                            read_size = 65536
+                            if max_output_bytes is not None:
+                                read_size = min(
+                                    read_size,
+                                    max_output_bytes + 1 - len(captured),
+                                )
+                            chunk = os.read(process.stdout.fileno(), read_size)
+                            if not chunk:
+                                break
+                            captured.extend(chunk)
+                            if (
+                                max_output_bytes is not None
+                                and len(captured) > max_output_bytes
+                            ):
+                                overflow = True
+                                process.terminate()
+                                break
+                        try:
+                            process.wait(timeout=max(0.1, deadline - time.monotonic()))
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=2)
+                    except BaseException:
+                        process.kill()
+                        process.wait(timeout=2)
+                        raise
+                    if overflow:
+                        raise OutputTooLarge(
+                            f"xclip target {target} exceeded the {max_output_bytes}-byte cap"
+                        )
+                    result = process
+                    stdout = bytes(captured)
+            else:
+                with tempfile.TemporaryFile() as error_file:
+                    result = subprocess.run(
+                        command,
+                        env=self.env,
+                        input=data,
+                        stdout=subprocess.DEVNULL,
+                        stderr=error_file,
+                        timeout=15,
+                        check=False,
+                    )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"xclip timed out for target {target}") from exc
+        if result.returncode != 0:
+            raise XclipProcessError(operation, category, result.returncode)
+        return stdout if output else b""
+
+    def set_png(self, png: bytes, digest: bytes) -> None:
+        validate_png(png, self.max_bytes)
+        with self.clipboard_lock:
+            self._xclip("image/png", output=False, data=png)
+            with self.state_lock:
+                self.suppress_next_hash = digest
+                self.last_observed_hash = None
+        log_frame("received_png", png, digest)
+
+    def get_png(self) -> bytes | None:
+        with self.clipboard_lock:
+            try:
+                targets = self._xclip(
+                    "TARGETS", output=True, max_output_bytes=64 * 1024
+                )
+            except XclipProcessError as exc:
+                log_event(
+                    "xclip_targets_unavailable",
+                    level=logging.WARNING,
+                    operation=exc.operation,
+                    category=exc.category,
+                    return_code=exc.return_code,
+                )
+                return None
+            except RuntimeError as exc:
+                log_event(
+                    "xclip_targets_unavailable",
+                    level=logging.WARNING,
+                    error_type=type(exc).__name__,
+                )
+                return None
+            if b"image/png" not in targets.splitlines():
+                return None
+            try:
+                png = self._xclip(
+                    "image/png", output=True, max_output_bytes=self.max_bytes
+                )
+            except OutputTooLarge as exc:
+                log_event(
+                    "x11_png_rejected",
+                    level=logging.WARNING,
+                    reason="encoded_size",
+                    cap_bytes=self.max_bytes,
+                    error_type=type(exc).__name__,
+                )
+                return None
+            except XclipProcessError as exc:
+                log_event(
+                    "xclip_png_unavailable",
+                    level=logging.WARNING,
+                    operation=exc.operation,
+                    category=exc.category,
+                    return_code=exc.return_code,
+                )
+                return None
+            except RuntimeError as exc:
+                log_event(
+                    "xclip_png_unavailable",
+                    level=logging.WARNING,
+                    error_type=type(exc).__name__,
+                )
+                return None
+        try:
+            validate_png(png, self.max_bytes)
+        except ProtocolError as exc:
+            log_event(
+                "x11_png_rejected",
+                level=logging.WARNING,
+                reason="png_safety",
+                byte_count=len(png),
+                error=str(exc),
+            )
+            return None
+        return png
+
+    def input_loop(self) -> None:
+        try:
+            while not self.stop.is_set():
+                decoded = decode_frame(
+                    sys.stdin.buffer,
+                    self.max_bytes,
+                    stop_event=self.stop,
+                )
+                if decoded is None:
+                    log_event("transport_stdin_closed")
+                    self.request_stop("stdin_eof")
+                    return
+                png, digest = decoded
+                self.set_png(png, digest)
+        except StopRequested:
+            return
+        except (BrokenPipeError, OSError, ProtocolError, RuntimeError) as exc:
+            log_event(
+                "input_stopped",
+                level=logging.ERROR,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            self.request_stop("input_error")
+        finally:
+            self.stop.set()
+
+    def output_loop(self) -> None:
+        while not self.stop.wait(self.poll_seconds):
+            png = self.get_png()
+            if png is None:
+                with self.state_lock:
+                    self.last_observed_hash = None
+                continue
+            digest = hashlib.sha256(png).digest()
+            with self.state_lock:
+                if digest == self.last_observed_hash:
+                    continue
+                self.last_observed_hash = digest
+                suppress = self.suppress_next_hash
+                # The token belongs only to the first new clipboard event
+                # after an incoming write.  Consume it even when a user has
+                # already replaced that image with a different one; otherwise
+                # the stale token can suppress a later legitimate copy.
+                self.suppress_next_hash = None
+                if digest == suppress:
+                    continue
+            try:
+                sys.stdout.buffer.write(encode_frame(png))
+                sys.stdout.buffer.flush()
+            except (BrokenPipeError, OSError) as exc:
+                with self.state_lock:
+                    self.last_observed_hash = None
+                log_event(
+                    "output_stopped",
+                    level=logging.ERROR,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                self.request_stop("output_error")
+                return
+            log_frame("sent_png", png, digest)
+
+    def run(self) -> int:
+        input_thread = threading.Thread(target=self.input_loop, name="bridge-input", daemon=True)
+        input_thread.start()
+        log_event(
+            "bridge_ready",
+            display=self.env.get("DISPLAY", ""),
+            poll_ms=round(self.poll_seconds * 1000),
+            cap_bytes=self.max_bytes,
+        )
+        self.output_loop()
+        self.stop.set()
+        input_thread.join(timeout=2)
+        log_event("bridge_stopped", reason=self.shutdown_reason)
+        return 0
+
+
+def resolve_xclip(configured_xclip: str | None) -> str:
+    if configured_xclip:
+        candidate = os.path.expanduser(configured_xclip)
+        resolved = (
+            shutil.which(candidate)
+            if os.path.sep not in candidate
+            else candidate
+        )
+        if resolved and os.access(resolved, os.X_OK):
+            return resolved
+        raise RuntimeError(f"xclip is not executable: {candidate}")
+
+    user_local = str(Path.home() / ".local" / "bin" / "xclip")
+    if os.access(user_local, os.X_OK):
+        return user_local
+
+    path_xclip = shutil.which("xclip")
+    if path_xclip and os.access(path_xclip, os.X_OK):
+        return path_xclip
+    raise RuntimeError("xclip is not executable at ~/.local/bin/xclip or on PATH")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stdio", action="store_true", help="use framed stdin/stdout transport")
+    parser.add_argument("--display", help="X11 DISPLAY; auto-resolved when omitted")
+    parser.add_argument("--xauthority", help="XAUTHORITY for the selected DISPLAY")
+    parser.add_argument("--xclip", help="xclip path (default: ~/.local/bin/xclip, then PATH)")
+    parser.add_argument(
+        "--log-file",
+        default=str(DEFAULT_LOG_FILE),
+        help="rotating diagnostics file",
+    )
+    parser.add_argument("--poll-ms", type=int, default=500)
+    parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    args = parser.parse_args()
+
+    if not args.stdio:
+        parser.error("refusing to start without explicit --stdio")
+    if not 100 <= args.poll_ms <= 10_000:
+        parser.error("--poll-ms must be between 100 and 10000")
+    if not 1024 <= args.max_bytes <= DEFAULT_MAX_BYTES:
+        parser.error(f"--max-bytes must be between 1024 and {DEFAULT_MAX_BYTES}")
+
+    try:
+        configure_logging(args.log_file)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"could not configure diagnostics: {exc}") from exc
+
+    try:
+        try:
+            resolved_xclip = resolve_xclip(args.xclip)
+        except RuntimeError as exc:
+            log_event(
+                "startup_rejected",
+                level=logging.ERROR,
+                reason="xclip_not_executable",
+                xclip_source=args.xclip or "default",
+            )
+            raise SystemExit(str(exc)) from exc
+
+        try:
+            env = resolve_x11_environment(args.display, args.xauthority)
+        except RuntimeError as exc:
+            log_event(
+                "startup_rejected",
+                level=logging.ERROR,
+                reason="invalid_display",
+                error=str(exc),
+            )
+            raise SystemExit(str(exc)) from exc
+
+        bridge = X11ImageBridge(
+            xclip=resolved_xclip,
+            env=env,
+            poll_seconds=args.poll_ms / 1000,
+            max_bytes=args.max_bytes,
+        )
+
+        def stop_handler(signum, _frame) -> None:
+            bridge.request_stop(f"signal_{signal.Signals(signum).name}")
+
+        signal.signal(signal.SIGTERM, stop_handler)
+        signal.signal(signal.SIGINT, stop_handler)
+        return bridge.run()
+    finally:
+        shutdown_logging()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

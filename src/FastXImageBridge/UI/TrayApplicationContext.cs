@@ -16,6 +16,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ClipboardService clipboard;
     private readonly BridgeController controller;
     private readonly NotificationRateLimiter notificationLimiter = new(NotificationInterval);
+    private readonly ConnectionNotificationTracker connectionNotificationTracker =
+        new(BridgeState.Disconnected);
     private readonly NotifyIcon notifyIcon;
     private readonly ToolStripMenuItem statusItem;
     private readonly ToolStripMenuItem reconnectItem;
@@ -195,7 +197,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             if (!shuttingDown)
             {
+                bool showConnectionNotification =
+                    connectionNotificationTracker.Observe(eventArgs.State);
                 UpdateState(eventArgs.State);
+                if (showConnectionNotification)
+                {
+                    ShowConnectionNotification();
+                }
             }
         }, null);
     }
@@ -285,6 +293,24 @@ internal sealed class TrayApplicationContext : ApplicationContext
         reconnectItem.Enabled = menuState.ReconnectEnabled;
         disconnectItem.Enabled = menuState.DisconnectEnabled;
         exitItem.Enabled = menuState.ExitEnabled;
+    }
+
+    private void ShowConnectionNotification()
+    {
+        try
+        {
+            ConnectionNotificationPresentation notification =
+                TrayPresentation.FormatConnectionNotification(settings.Host);
+            notifyIcon.ShowBalloonTip(
+                notification.DurationMilliseconds,
+                notification.Title,
+                notification.Message,
+                ToolTipIcon.Info);
+        }
+        catch (Exception exception)
+        {
+            LogUserActionFailure(exception);
+        }
     }
 
     private void ShowNotification(BridgeNotificationReason reason)

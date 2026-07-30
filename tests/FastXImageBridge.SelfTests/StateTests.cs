@@ -50,6 +50,40 @@ internal static class StateTests
         AssertEx.Equal(true, tooltip.Length <= 63);
     }
 
+    internal static void ConnectionNotificationTracksOnlyNewConnections()
+    {
+        var tracker = new ConnectionNotificationTracker(BridgeState.Disconnected);
+
+        AssertEx.Equal(false, tracker.Observe(BridgeState.Connecting));
+        AssertEx.Equal(true, tracker.Observe(BridgeState.Connected));
+        AssertEx.Equal(false, tracker.Observe(BridgeState.Connected));
+        AssertEx.Equal(false, tracker.Observe(BridgeState.Reconnecting));
+        AssertEx.Equal(true, tracker.Observe(BridgeState.Connected));
+        AssertEx.Equal(false, tracker.Observe(BridgeState.Stopping));
+    }
+
+    internal static void ConnectionNotificationFormatsCryoAndFallbackHosts()
+    {
+        ConnectionNotificationPresentation cryo =
+            TrayPresentation.FormatConnectionNotification("cryoterm4.example.test");
+        ConnectionNotificationPresentation caseInsensitiveCryo =
+            TrayPresentation.FormatConnectionNotification("CRYOTERM12.EXAMPLE.TEST");
+        ConnectionNotificationPresentation fallback =
+            TrayPresentation.FormatConnectionNotification("bridge.example.test");
+
+        AssertEx.Equal("FastX Image Bridge connected", cryo.Title);
+        AssertEx.Equal("Connected to Cryo 4. Ready to transfer images.", cryo.Message);
+        AssertEx.Equal(4_000, cryo.DurationMilliseconds);
+        AssertEx.Equal(
+            "Connected to Cryo 12. Ready to transfer images.",
+            caseInsensitiveCryo.Message);
+        AssertEx.Equal("FastX Image Bridge connected", fallback.Title);
+        AssertEx.Equal(
+            "Connected to bridge.example.test. Ready to transfer images.",
+            fallback.Message);
+        AssertEx.Equal(4_000, fallback.DurationMilliseconds);
+    }
+
     internal static void LoggingDegradationUsesFixedVisiblePresentation()
     {
         string tooltip = TrayPresentation.FormatTooltip(

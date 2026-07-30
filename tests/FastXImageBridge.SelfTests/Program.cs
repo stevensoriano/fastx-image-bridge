@@ -78,6 +78,16 @@ internal static class Program
         Add(cases, "ui", "status states map to distinct tray colors", StateTests.StatusStatesMapToDistinctTrayColors);
         Add(cases, "ui", "tray menu enablement follows bridge state", StateTests.TrayMenuEnablementFollowsBridgeState);
         Add(cases, "ui", "tooltip contains only state and host", StateTests.TooltipContainsOnlyStateAndHost);
+        Add(
+            cases,
+            "ui",
+            "connection notification tracks only new connections",
+            StateTests.ConnectionNotificationTracksOnlyNewConnections);
+        Add(
+            cases,
+            "ui",
+            "connection notification formats Cryo and fallback hosts",
+            StateTests.ConnectionNotificationFormatsCryoAndFallbackHosts);
         Add(cases, "ui", "logging degradation uses fixed visible presentation", StateTests.LoggingDegradationUsesFixedVisiblePresentation);
         Add(cases, "ui", "generated status icons have required sizes", StateTests.GeneratedStatusIconsHaveRequiredSizes);
         Add(cases, "ui", "notifications are rate limited by closed reason", StateTests.NotificationsAreRateLimitedByClosedReason);

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Connection notifications when the Windows tray bridge starts or reconnects successfully.
+
 ## [1.0.0] - 2026-07-17
 
 ### Added

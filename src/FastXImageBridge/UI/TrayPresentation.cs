@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using FastXImageBridge.Core;
 using FastXImageBridge.Diagnostics;
 
@@ -8,8 +9,17 @@ internal readonly record struct TrayMenuState(
     bool DisconnectEnabled,
     bool ExitEnabled);
 
+internal readonly record struct ConnectionNotificationPresentation(
+    string Title,
+    string Message,
+    int DurationMilliseconds);
+
 internal static class TrayPresentation
 {
+    private static readonly Regex CryoHostPattern = new(
+        @"^cryoterm(?<number>[0-9]+)(?:\.[a-z0-9-]+)*$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     internal static TrayMenuState GetMenuState(BridgeState state)
     {
         return state switch
@@ -41,6 +51,49 @@ internal static class TrayPresentation
         return logHealth == RuntimeLogHealth.Available
             ? $"Status: {state}"
             : $"Status: {state} (logging unavailable)";
+    }
+
+    internal static ConnectionNotificationPresentation FormatConnectionNotification(string host)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        Match match = CryoHostPattern.Match(host);
+        string displayHost = match.Success
+            ? $"Cryo {match.Groups["number"].Value}"
+            : host;
+
+        return new ConnectionNotificationPresentation(
+            "FastX Image Bridge connected",
+            $"Connected to {displayHost}. Ready to transfer images.",
+            4_000);
+    }
+}
+
+internal sealed class ConnectionNotificationTracker
+{
+    private BridgeState currentState;
+
+    internal ConnectionNotificationTracker(BridgeState initialState)
+    {
+        if (!Enum.IsDefined(initialState))
+        {
+            throw new ArgumentOutOfRangeException(nameof(initialState));
+        }
+
+        currentState = initialState;
+    }
+
+    internal bool Observe(BridgeState nextState)
+    {
+        if (!Enum.IsDefined(nextState))
+        {
+            throw new ArgumentOutOfRangeException(nameof(nextState));
+        }
+
+        bool shouldNotify =
+            currentState != BridgeState.Connected &&
+            nextState == BridgeState.Connected;
+        currentState = nextState;
+        return shouldNotify;
     }
 }
 

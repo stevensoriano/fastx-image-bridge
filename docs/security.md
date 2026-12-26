@@ -29,7 +29,7 @@ The settings file stores connection metadata only. It must never contain a passw
 
 Install `cluster/x11-image-bridge` in a user-controlled location with mode `0700` and review changes before replacing it. Use a Python 3.10+ interpreter from a trusted installation. Limit write access to the SSH account.
 
-Automatic FastX discovery stays below the current user's `.fastx_server` directory. It inspects at most 32 newest authority paths, at most 1 MiB per file, and at most 256 records. Candidate display numbers must have a matching X11 socket and pass a bounded `xdpyinfo` probe. Cookie bytes are never logged.
+Automatic FastX discovery stays below the current user's `.fastx_server` directory. It inspects at most 32 authority paths, newest first within that set, at most 1 MiB per file, and at most 256 records. Candidate display numbers must have a matching X11 socket and pass a bounded `xdpyinfo` probe. Cookie bytes are never logged.
 
 Explicit `RemoteDisplay` and `RemoteXauthority` values fail rather than falling back to another session. Use explicit selection when several sessions are active or site layout differs from generic discovery.
 

@@ -50,7 +50,7 @@ The bridge is intentionally narrow: PNG only, bounded frame and image dimensions
 
 ### Windows
 
-1. Download a release archive or build the solution locally.
+1. Download a release archive from the [Releases page](https://github.com/stevensoriano/fastx-image-bridge/releases) if one is available, or [build the application locally](#build-and-test).
 2. Install PuTTY and load the SSH private key into Pageant.
 3. Start `FastXImageBridge.exe` once. The application creates a safe, unconfigured `settings.json` in `%LOCALAPPDATA%\FastXImageBridge`, offers to open that folder, and exits without starting Plink.
 4. Copy [`settings.example.json`](settings.example.json) into that per-user directory as `settings.json`, replacing the generated file.
@@ -102,19 +102,27 @@ After configuration, launch the application normally. It starts in the notificat
 | Red | Disconnected or Error | Sync is stopped, or authentication/host-key validation requires attention. |
 | Gray | Stopping | Resources are being shut down. |
 
-The tray menu shows the current state and provides `Reconnect`, `Disconnect`, `Open log folder`, and `Exit` actions. If local logging becomes unavailable, the tooltip and menu report that condition while synchronization continues.
+The tray menu shows the current state and provides `Reconnect`, `Disconnect`, `Open log folder`, and `Exit` actions. A notification appears each time the bridge connects or reconnects. If local logging becomes unavailable, the tooltip and menu report that condition while synchronization continues.
 
 Windows diagnostics are stored at `%LOCALAPPDATA%\FastXImageBridge\bridge.log` with five rotating backups. Remote diagnostics default to `$HOME/.local/state/x11-image-bridge/bridge.log` with five rotating backups.
 
 ## Size limits and loop prevention
 
-Each PNG payload is limited to 50 MiB, each dimension to 16,384 pixels, and the total image to 100,000,000 pixels. Images outside these limits are skipped and surfaced through a rate-limited tray notification instead of blocking the bridge.
+Each PNG payload is limited to 50 MiB, each dimension to 16,384 pixels, and the total image to 100,000,000 pixels. Images outside these limits are skipped instead of blocking the bridge. A skipped Windows image raises a rate-limited tray notification; a skipped X11 image is recorded in the remote log.
 
 Frames carry a SHA-256 digest. Both endpoints maintain a one-shot suppression token for the image just written from the connection, so that clipboard update is not sent back. The token is consumed by the next distinct clipboard observation; legitimate A-B-A copying remains possible.
+
+## Limitations
+
+- Only images are synchronized. Text, files, and other clipboard formats are ignored.
+- X11 images must be offered as `image/png`.
+- Transparency is not preserved on the Windows clipboard. Transparent areas are placed on a light gray background.
+- One bridge connects one Windows user session to one X11 session.
 
 ## Troubleshooting
 
 - **Configuration dialog appears:** confirm the file is named `settings.json` in `%LOCALAPPDATA%\FastXImageBridge` and that `Configured` is `true`.
+- **Startup error names a setting:** correct that value in `settings.json`. Values may not contain spaces or shell metacharacters beyond those shown in the example.
 - **Authentication error:** load the correct key in Pageant and verify that the SSH account accepts it. Plink runs non-interactively.
 - **Host-key error:** compare `HostKeyFingerprint` with a value obtained through a trusted channel. Do not weaken or remove pinning.
 - **No usable X11 session:** confirm a FastX session is running and that `xdpyinfo` works for it, or configure `RemoteDisplay` and `RemoteXauthority` explicitly.
@@ -139,6 +147,14 @@ dotnet format FastXImageBridge.sln --verify-no-changes --no-restore
 ```
 
 Tests do not require access to a live FastX environment.
+
+To produce a single-file executable that needs the .NET 8 Desktop Runtime:
+
+```powershell
+dotnet publish src/FastXImageBridge/FastXImageBridge.csproj -c Release -r win-x64 --self-contained false -o publish
+```
+
+Use `--self-contained true` to include the runtime.
 
 ## Releases and code signing
 

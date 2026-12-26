@@ -11,6 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Connection notifications when the Windows tray bridge starts or reconnects successfully.
 
+### Changed
+
+- The startup error dialog names the invalid setting, or the line of `settings.json` that could not be parsed.
+- The remote helper logs a repeated clipboard read problem once instead of on every poll. An empty X11 clipboard no longer fills the diagnostic logs.
+
+### Fixed
+
+- An image that failed to send is retried ahead of newer images, so a reconnect no longer leaves an older image on the remote clipboard.
+- Images with transparency are no longer sent back to the X11 clipboard after they are written to the Windows clipboard.
+- A temporary X11 clipboard read timeout no longer resends an image that was already transferred.
+- An X11 clipboard read that overlaps an incoming image no longer causes that image to be echoed to Windows.
+
+### Security
+
+- Settings values with a trailing line break are rejected before the Plink command is built.
+
 ## [1.0.0] - 2026-07-17
 
 ### Added

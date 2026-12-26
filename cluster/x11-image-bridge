@@ -78,6 +78,10 @@ class XclipProcessError(RuntimeError):
         )
 
 
+class ClipboardUnavailable(RuntimeError):
+    """Raised when a clipboard read fails without showing what it now holds."""
+
+
 class StopRequested(RuntimeError):
     """Raised internally when shutdown interrupts a transport read."""
 
@@ -424,6 +428,10 @@ class X11ImageBridge:
         # incorrectly suppress a legitimate A -> B -> A user sequence.
         self.suppress_next_hash: bytes | None = None
         self.last_observed_hash: bytes | None = None
+        # Counts transport writes so a clipboard read that overlapped one can
+        # be discarded instead of consuming that write's suppression token.
+        self.write_generation = 0
+        self.last_read_warning: tuple | None = None
         self.shutdown_reason = "running"
 
     def request_stop(self, reason: str) -> None:
@@ -531,7 +539,16 @@ class X11ImageBridge:
             with self.state_lock:
                 self.suppress_next_hash = digest
                 self.last_observed_hash = None
+                self.write_generation += 1
         log_frame("received_png", png, digest)
+
+    def _warn_read(self, event: str, **fields) -> None:
+        """Log a clipboard read problem once, not on every poll that repeats it."""
+
+        warning = (event, tuple(sorted(fields.items())))
+        if warning != self.last_read_warning:
+            self.last_read_warning = warning
+            log_event(event, level=logging.WARNING, **fields)
 
     def get_png(self) -> bytes | None:
         with self.clipboard_lock:
@@ -540,63 +557,59 @@ class X11ImageBridge:
                     "TARGETS", output=True, max_output_bytes=64 * 1024
                 )
             except XclipProcessError as exc:
-                log_event(
+                self._warn_read(
                     "xclip_targets_unavailable",
-                    level=logging.WARNING,
                     operation=exc.operation,
                     category=exc.category,
                     return_code=exc.return_code,
                 )
                 return None
             except RuntimeError as exc:
-                log_event(
+                self._warn_read(
                     "xclip_targets_unavailable",
-                    level=logging.WARNING,
                     error_type=type(exc).__name__,
                 )
-                return None
+                raise ClipboardUnavailable(str(exc)) from exc
             if b"image/png" not in targets.splitlines():
+                self.last_read_warning = None
                 return None
             try:
                 png = self._xclip(
                     "image/png", output=True, max_output_bytes=self.max_bytes
                 )
             except OutputTooLarge as exc:
-                log_event(
+                self._warn_read(
                     "x11_png_rejected",
-                    level=logging.WARNING,
                     reason="encoded_size",
                     cap_bytes=self.max_bytes,
                     error_type=type(exc).__name__,
                 )
                 return None
             except XclipProcessError as exc:
-                log_event(
+                self._warn_read(
                     "xclip_png_unavailable",
-                    level=logging.WARNING,
                     operation=exc.operation,
                     category=exc.category,
                     return_code=exc.return_code,
                 )
                 return None
             except RuntimeError as exc:
-                log_event(
+                self._warn_read(
                     "xclip_png_unavailable",
-                    level=logging.WARNING,
                     error_type=type(exc).__name__,
                 )
-                return None
+                raise ClipboardUnavailable(str(exc)) from exc
         try:
             validate_png(png, self.max_bytes)
         except ProtocolError as exc:
-            log_event(
+            self._warn_read(
                 "x11_png_rejected",
-                level=logging.WARNING,
                 reason="png_safety",
                 byte_count=len(png),
                 error=str(exc),
             )
             return None
+        self.last_read_warning = None
         return png
 
     def input_loop(self) -> None:
@@ -628,13 +641,22 @@ class X11ImageBridge:
 
     def output_loop(self) -> None:
         while not self.stop.wait(self.poll_seconds):
-            png = self.get_png()
+            with self.state_lock:
+                generation = self.write_generation
+            try:
+                png = self.get_png()
+            except ClipboardUnavailable:
+                # Keep the observed hash: forgetting it would resend an image
+                # the peer already has once the clipboard owner recovers.
+                continue
             if png is None:
                 with self.state_lock:
                     self.last_observed_hash = None
                 continue
             digest = hashlib.sha256(png).digest()
             with self.state_lock:
+                if generation != self.write_generation:
+                    continue
                 if digest == self.last_observed_hash:
                     continue
                 self.last_observed_hash = digest

@@ -230,6 +230,88 @@ class FrameProtocolTests(unittest.TestCase):
         self.assertIsNone(BRIDGE.decode_frame(capture.buffer, 1024 * 1024))
 
 
+class OutputLoopTests(unittest.TestCase):
+    """Drive output_loop with scripted xclip reads and capture sent frames."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.stderr = io.StringIO()
+        configure_logging(
+            Path(self.directory.name) / "bridge.log", stderr_stream=self.stderr
+        )
+        self.addCleanup(shutdown_logging)
+
+    def run_loop(self, reads, after_read=None) -> list[bytes]:
+        """Each item is a PNG, None for no image, or an exception to raise."""
+
+        script = list(reads)
+
+        class ScriptedBridge(BRIDGE.X11ImageBridge):
+            def _xclip(self, target, *, output, data=None, max_output_bytes=None):
+                if not output:
+                    return b""
+                item = script[0]
+                if isinstance(item, Exception):
+                    raise item
+                if target == "TARGETS":
+                    return b"UTF8_STRING\n" if item is None else b"image/png\n"
+                return item
+
+            def get_png(self):
+                try:
+                    return super().get_png()
+                finally:
+                    script.pop(0)
+                    if after_read is not None:
+                        after_read(self, len(reads) - len(script))
+                    if not script:
+                        self.stop.set()
+
+        bridge = ScriptedBridge(
+            xclip="unused", env={}, poll_seconds=0.001, max_bytes=1024 * 1024
+        )
+        capture = type("Capture", (), {"buffer": io.BytesIO()})()
+        with mock.patch.object(BRIDGE.sys, "stdout", capture):
+            bridge.output_loop()
+
+        capture.buffer.seek(0)
+        sent = []
+        while (frame := BRIDGE.decode_frame(capture.buffer, 1024 * 1024)) is not None:
+            sent.append(frame[0])
+        return sent
+
+    def test_transient_read_failure_does_not_resend_the_same_image(self) -> None:
+        png = make_png(5, 1)
+        timeout = RuntimeError("xclip timed out for target TARGETS")
+        self.assertEqual([png], self.run_loop([png, timeout, png]))
+
+    def test_image_copied_again_after_other_content_is_resent(self) -> None:
+        png = make_png(5, 1)
+        self.assertEqual([png, png], self.run_loop([png, None, png]))
+
+    def test_read_overlapping_a_transport_write_keeps_suppression(self) -> None:
+        local = make_png(7, 1)
+        incoming = make_png(9, 1)
+
+        def write_during_first_read(bridge, reads_done) -> None:
+            if reads_done == 1:
+                bridge.set_png(incoming, hashlib.sha256(incoming).digest())
+
+        sent = self.run_loop([local, incoming, incoming], write_during_first_read)
+        self.assertEqual([], sent)
+
+    def test_repeated_read_failure_is_logged_once_until_recovery(self) -> None:
+        empty = BRIDGE.XclipProcessError("read", "targets", 1)
+        self.run_loop([empty] * 20)
+        self.assertEqual(1, self.stderr.getvalue().count("xclip_targets_unavailable"))
+
+        self.stderr.truncate(0)
+        self.stderr.seek(0)
+        self.run_loop([empty, empty, None, empty])
+        self.assertEqual(2, self.stderr.getvalue().count("xclip_targets_unavailable"))
+
+
 class XauthorityParsingTests(unittest.TestCase):
     def test_discovery_bounds_are_fixed_and_auditable(self) -> None:
         self.assertEqual(

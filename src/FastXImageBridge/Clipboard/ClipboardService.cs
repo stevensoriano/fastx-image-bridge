@@ -233,7 +233,7 @@ internal sealed class ClipboardService
             source,
             useEmbeddedColorManagement: false,
             validateImageData: true);
-        using var clone = new Bitmap(decoded);
+        using Bitmap clone = OpaqueBitmap.Create(decoded);
         ValidateDimensions(clone.Width, clone.Height);
 
         for (int attempt = 0; ; attempt++)

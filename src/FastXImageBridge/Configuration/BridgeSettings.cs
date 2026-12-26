@@ -15,15 +15,15 @@ public sealed class BridgeSettings
         "FastX Image Bridge is not configured. Complete settings.json and set Configured to true.";
 
     private static readonly Regex PlinkPathPattern = new(
-        @"^[A-Za-z]:\\[A-Za-z0-9 ._()\\-]+\.exe$",
+        @"^[A-Za-z]:\\[A-Za-z0-9 ._()\\-]+\.exe\z",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex HostPattern = new(
-        @"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
+        @"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\z",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex UserPattern = new(
-        @"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+        @"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex RsaFingerprintPattern = new(
@@ -39,11 +39,11 @@ public sealed class BridgeSettings
         RegexOptions.CultureInvariant);
 
     private static readonly Regex RemotePathPattern = new(
-        @"^/[A-Za-z0-9._/-]+$",
+        @"^/[A-Za-z0-9._/-]+\z",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex DisplayPattern = new(
-        @"^:[0-9]+(?:\.[0-9]+)?$",
+        @"^:[0-9]+(?:\.[0-9]+)?\z",
         RegexOptions.CultureInvariant);
 
     public bool Configured { get; set; }

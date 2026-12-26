@@ -55,6 +55,7 @@ internal static class Program
         Add(cases, "state", "clear observed allows current image to be retried", StateTests.ClearObservedAllowsCurrentImageToBeRetried);
         Add(cases, "state", "remote write disarm requires matching fingerprint", StateTests.RemoteWriteDisarmRequiresMatchingFingerprint);
         Add(cases, "state", "latest image queue drops oldest at capacity", StateTests.LatestImageQueueDropsOldestAtCapacityAsync);
+        Add(cases, "state", "latest image queue requeue keeps newer images last", StateTests.LatestImageQueueRequeueKeepsNewerImagesLastAsync);
         Add(cases, "state", "latest image queue cancellation unblocks dequeue", StateTests.LatestImageQueueCancellationUnblocksDequeueAsync);
         Add(cases, "state", "reconnect delays stay within jittered ranges", StateTests.ReconnectDelaysStayWithinJitteredRanges);
         Add(cases, "transport", "one persistent session carries duplex frames", StateTests.OnePersistentSessionCarriesDuplexFramesAsync);
@@ -70,6 +71,7 @@ internal static class Program
         Add(cases, "transport", "skipped incoming write disarms echo suppression", StateTests.SkippedIncomingWriteDisarmsEchoSuppressionAsync);
         Add(cases, "transport", "rejected incoming write disarms echo suppression", StateTests.RejectedIncomingWriteDisarmsEchoSuppressionAsync);
         Add(cases, "transport", "successful incoming write keeps echo suppression", StateTests.SuccessfulIncomingWriteKeepsEchoSuppressionAsync);
+        Add(cases, "transport", "transparent incoming write keeps echo suppression", StateTests.TransparentIncomingWriteKeepsEchoSuppressionAsync);
         Add(cases, "transport", "successful write survives logger failure suppression", StateTests.SuccessfulWriteSurvivesLoggerFailureSuppressionAsync);
         Add(cases, "transport", "busy remote write interleaving preserves exact echo token", StateTests.BusyRemoteWriteInterleavingPreservesExactEchoTokenAsync);
         Add(cases, "transport", "runtime log failure does not stop transfer or reconnect", StateTests.RuntimeLogFailureDoesNotStopTransferOrReconnectAsync);
@@ -108,6 +110,8 @@ internal static class Program
         Add(cases, "configuration", "unsafe host and user values are rejected", ConfigurationTests.UnsafeHostAndUserValuesAreRejected);
         Add(cases, "configuration", "unsafe remote paths are rejected", ConfigurationTests.UnsafeRemotePathsAreRejected);
         Add(cases, "configuration", "unsafe display and fingerprint values are rejected", ConfigurationTests.UnsafeDisplayAndFingerprintValuesAreRejected);
+        Add(cases, "configuration", "trailing line breaks are rejected", ConfigurationTests.TrailingLineBreaksAreRejected);
+        Add(cases, "configuration", "load failures name the setting without its value", ConfigurationTests.LoadFailuresNameTheSettingWithoutItsValue);
         Add(cases, "configuration", "explicit display requires authority", ConfigurationTests.ExplicitDisplayRequiresAuthority);
         Add(cases, "configuration", "Plink arguments use fixed distinct items", ConfigurationTests.PlinkArgumentsUseFixedDistinctItems);
         Add(cases, "configuration", "Plink arguments include validated explicit display", ConfigurationTests.PlinkArgumentsIncludeValidatedExplicitDisplay);
@@ -130,6 +134,7 @@ internal static class Program
         Add(cases, "clipboard", "read rejects encoded images above limit", ClipboardTests.ReadRejectsEncodedImagesAboveLimitAsync);
         Add(cases, "clipboard", "read produces a bounded outgoing image on STA", ClipboardTests.ReadProducesBoundedOutgoingImageOnStaAsync);
         Add(cases, "clipboard", "set validates IHDR before changing clipboard", ClipboardTests.SetValidatesIhdrBeforeChangingClipboardAsync);
+        Add(cases, "clipboard", "set flattens transparency before changing clipboard", ClipboardTests.SetFlattensTransparencyBeforeChangingClipboardAsync);
         Add(cases, "clipboard", "set retries clipboard busy with exact delays", ClipboardTests.SetRetriesClipboardBusyWithExactDelaysAsync);
         Add(cases, "clipboard", "set reports busy after exact retry exhaustion", ClipboardTests.SetReportsBusyAfterExactRetryExhaustionAsync);
         Add(cases, "clipboard", "write attempt hooks arm and disarm without yielding", ClipboardTests.WriteAttemptHooksArmAndDisarmWithoutYieldingAsync);

@@ -152,6 +152,31 @@ internal static class ConfigurationTests
         AssertValidationFails(settings => settings.RemoteDisplay = ":103;command");
     }
 
+    internal static void TrailingLineBreaksAreRejected()
+    {
+        AssertValidationFails(settings => settings.PlinkPath += "\n");
+        AssertValidationFails(settings => settings.Host += "\n");
+        AssertValidationFails(settings => settings.User += "\n");
+        AssertValidationFails(settings => settings.RemotePython += "\n");
+        AssertValidationFails(settings => settings.RemoteHelper += "\n");
+        AssertValidationFails(settings => settings.RemoteDisplay = ":103\n");
+        AssertValidationFails(settings => settings.RemoteXauthority = "/tmp/fastx-authority\n");
+    }
+
+    internal static void LoadFailuresNameTheSettingWithoutItsValue()
+    {
+        BridgeSettings settings = CreateConfiguredSettings();
+        settings.Host = "host;command";
+        string? invalid = StartupConfigurationGate.DescribeLoadFailure(
+            AssertThrows<InvalidDataException>(settings.Validate));
+        string? malformed = StartupConfigurationGate.DescribeLoadFailure(
+            AssertThrows<JsonException>(() => JsonSerializer.Deserialize<BridgeSettings>("{\n  \"Host\": oops\n}")));
+
+        AssertEx.Equal("The Host setting contains an invalid value.", invalid);
+        AssertEx.Equal("settings.json could not be parsed near line 2.", malformed);
+        AssertEx.Null(StartupConfigurationGate.DescribeLoadFailure(new IOException("not a settings problem")));
+    }
+
     internal static void ExplicitDisplayRequiresAuthority()
     {
         BridgeSettings settings = CreateConfiguredSettings();

@@ -478,6 +478,24 @@ internal static class StateTests
         AssertEx.Equal(fourth, await queue.DequeueAsync(CancellationToken.None));
     }
 
+    internal static async Task LatestImageQueueRequeueKeepsNewerImagesLastAsync()
+    {
+        var queue = new LatestImageQueue();
+        OutgoingImage unsent = Image(1);
+        OutgoingImage second = Image(2);
+        OutgoingImage third = Image(3);
+        OutgoingImage fourth = Image(4);
+
+        AssertEx.Null(queue.Enqueue(second));
+        AssertEx.Null(queue.Requeue(unsent));
+        AssertEx.Null(queue.Enqueue(third));
+        AssertEx.Equal(fourth, queue.Requeue(fourth));
+
+        AssertEx.Equal(unsent, await queue.DequeueAsync(CancellationToken.None));
+        AssertEx.Equal(second, await queue.DequeueAsync(CancellationToken.None));
+        AssertEx.Equal(third, await queue.DequeueAsync(CancellationToken.None));
+    }
+
     internal static async Task LatestImageQueueCancellationUnblocksDequeueAsync()
     {
         var queue = new LatestImageQueue();
@@ -1102,8 +1120,9 @@ internal static class StateTests
                         count++;
                     }
                 }
-                catch (InvalidOperationException)
+                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
+                    // The process exited while it was being inspected.
                 }
             }
         }
@@ -1140,6 +1159,42 @@ internal static class StateTests
             await WaitUntilAsync(() => LogContains(context.LogPath, nameof(BridgeLogEvent.ImageReceived)));
 
             controller.QueueLocalImage(Outgoing(png, CanonicalFingerprint(png)));
+
+            using var noFrame = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await AssertEx.ThrowsAsync<OperationCanceledException>(
+                () => FrameCodec.ReadAsync(
+                        session.SendStream,
+                        BridgeSettings.DefaultMaxImageBytes,
+                        noFrame.Token)
+                    .AsTask());
+        }
+        finally
+        {
+            await controller.StopAsync();
+        }
+    }
+
+    internal static async Task TransparentIncomingWriteKeepsEchoSuppressionAsync()
+    {
+        await using var context = new ControllerTestContext();
+        var session = new InMemoryTransportSession();
+        var controller = context.CreateController(
+            _ => Task.FromResult<ITransportSession>(session));
+        using var transparent = new Bitmap(4, 3, PixelFormat.Format32bppArgb);
+        transparent.SetPixel(1, 1, Color.FromArgb(128, 0x20, 0x40, 0x60));
+        using var encoded = new MemoryStream();
+        transparent.Save(encoded, ImageFormat.Png);
+        byte[] png = encoded.ToArray();
+        using Bitmap clipboardImage = OpaqueBitmap.Create(transparent);
+
+        await controller.StartAsync();
+        try
+        {
+            await WaitUntilAsync(() => controller.State == BridgeState.Connected);
+            await session.ReceiveStream.WriteAsync(FrameCodec.Encode(png), context.Timeout.Token);
+            await WaitUntilAsync(() => LogContains(context.LogPath, nameof(BridgeLogEvent.ImageReceived)));
+
+            controller.QueueLocalImage(Outgoing(png, CanonicalImageHasher.Compute(clipboardImage)));
 
             using var noFrame = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
             await AssertEx.ThrowsAsync<OperationCanceledException>(
@@ -1358,7 +1413,15 @@ internal static class StateTests
 
     private static bool LogContains(string path, string value)
     {
-        return File.Exists(path) && File.ReadAllText(path).Contains(value, StringComparison.Ordinal);
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        // Share write access so polling never makes the logger drop the awaited entry.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd().Contains(value, StringComparison.Ordinal);
     }
 
     private static void AssertThrows<TException>(Action action)

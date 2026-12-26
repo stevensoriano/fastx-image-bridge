@@ -126,13 +126,7 @@ internal sealed class BridgeController
             BridgeLogLevel.Debug,
             BridgeLogEvent.ImageQueued,
             new BridgeLogMetadata(image!.PngBytes.Length, LogDigest.Compute(image.PayloadDigest)));
-        if (dropped is not null)
-        {
-            logger.TryLog(
-                BridgeLogLevel.Warning,
-                BridgeLogEvent.ImageDropped,
-                new BridgeLogMetadata(dropped.PngBytes.Length, LogDigest.Compute(dropped.PayloadDigest)));
-        }
+        LogDroppedImage(dropped);
     }
 
     internal Task ReconnectAsync(CancellationToken cancellationToken = default) =>
@@ -455,7 +449,7 @@ internal sealed class BridgeController
             }
             catch
             {
-                outgoing.Enqueue(image);
+                LogDroppedImage(outgoing.Requeue(image));
                 echoSuppressor.ClearObserved();
                 throw;
             }
@@ -510,6 +504,17 @@ internal sealed class BridgeController
                 ? BridgeLogEvent.AuthenticationFailed
                 : BridgeLogEvent.HostKeyRejected);
         SetState(BridgeState.Error);
+    }
+
+    private void LogDroppedImage(OutgoingImage? dropped)
+    {
+        if (dropped is not null)
+        {
+            logger.TryLog(
+                BridgeLogLevel.Warning,
+                BridgeLogEvent.ImageDropped,
+                new BridgeLogMetadata(dropped.PngBytes.Length, LogDigest.Compute(dropped.PayloadDigest)));
+        }
     }
 
     private void LogClipboardRetry(int attempt, TimeSpan delay)
@@ -634,7 +639,7 @@ internal sealed class BridgeController
             source,
             useEmbeddedColorManagement: false,
             validateImageData: true);
-        using var clone = new Bitmap(decoded);
+        using Bitmap clone = OpaqueBitmap.Create(decoded);
         return CanonicalImageHasher.Compute(clone);
     }
 

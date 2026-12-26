@@ -35,6 +35,34 @@ public sealed class LatestImageQueue
         return dropped;
     }
 
+    /// <summary>
+    /// Returns an unsent image to the front of the queue, ahead of anything newer.
+    /// A full queue already holds newer images, so the unsent image is the one dropped.
+    /// </summary>
+    public OutgoingImage? Requeue(OutgoingImage image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+
+        lock (gate)
+        {
+            if (images.Count >= Capacity)
+            {
+                return image;
+            }
+
+            OutgoingImage[] newer = [.. images];
+            images.Clear();
+            images.Enqueue(image);
+            foreach (OutgoingImage item in newer)
+            {
+                images.Enqueue(item);
+            }
+        }
+
+        available.Release();
+        return null;
+    }
+
     public async ValueTask<OutgoingImage> DequeueAsync(CancellationToken cancellationToken)
     {
         await available.WaitAsync(cancellationToken).ConfigureAwait(false);

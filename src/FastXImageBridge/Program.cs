@@ -75,8 +75,13 @@ internal static class Program
                 }
             }
 
+            string? configurationFailure = ownershipTransferred
+                ? null
+                : StartupConfigurationGate.DescribeLoadFailure(exception);
             MessageBox.Show(
-                "FastX Image Bridge could not start. Check the local bridge log for details.",
+                configurationFailure is null
+                    ? "FastX Image Bridge could not start. Check the local bridge log for details."
+                    : $"FastX Image Bridge could not start. {configurationFailure}",
                 "FastX Image Bridge",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);

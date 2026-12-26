@@ -135,6 +135,44 @@ internal static class ClipboardTests
         });
     }
 
+    internal static async Task SetFlattensTransparencyBeforeChangingClipboardAsync()
+    {
+        await RunOnStaAsync(async () =>
+        {
+            byte[]? written = null;
+            byte[]? roundTripped = null;
+            var service = new ClipboardService(
+                SynchronizationContext.Current!,
+                () => null,
+                (_, _) => throw new InvalidOperationException("The encoder must not be called."),
+                image =>
+                {
+                    var bitmap = (Bitmap)image;
+                    written = CanonicalImageHasher.Compute(bitmap);
+                    IntPtr handle = bitmap.GetHbitmap();
+                    try
+                    {
+                        using Bitmap clipboardFormat = Image.FromHbitmap(handle);
+                        roundTripped = CanonicalImageHasher.Compute(clipboardFormat);
+                    }
+                    finally
+                    {
+                        _ = DeleteObject(handle);
+                    }
+                },
+                (_, _) => Task.CompletedTask);
+            using var transparent = new Bitmap(3, 2, PixelFormat.Format32bppArgb);
+            transparent.SetPixel(1, 0, Color.FromArgb(128, 0x20, 0x40, 0x60));
+            byte[] png = EncodeBitmap(transparent);
+
+            await service.SetImageAsync(
+                new ImageFrame(png, SHA256.HashData(png)),
+                CancellationToken.None);
+
+            AssertEx.SequenceEqual(written!, roundTripped!);
+        });
+    }
+
     internal static async Task SetRetriesClipboardBusyWithExactDelaysAsync()
     {
         await RunOnStaAsync(async () =>
@@ -541,4 +579,8 @@ internal static class ClipboardTests
 
         return crc;
     }
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr handle);
 }

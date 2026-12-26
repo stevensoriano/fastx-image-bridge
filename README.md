@@ -37,7 +37,7 @@ The bridge is intentionally narrow: PNG only, bounded frame and image dimensions
 - A FastX SSH account and a running X11 session.
 - PuTTY, Plink, and Pageant from a trusted distribution.
 - An SSH key loaded in Pageant.
-- The .NET 8 Desktop Runtime for a framework-dependent build. Self-contained release builds include the runtime.
+- The .NET 10 Desktop Runtime for a framework-dependent build. Self-contained release builds include the runtime.
 
 ### Remote host
 
@@ -134,7 +134,7 @@ Do not paste unsanitized settings, Xauthority contents, authentication output, o
 
 ## Build and test
 
-Install the .NET 8 SDK and Python 3.10 or newer, then run:
+Install the .NET 10 SDK and Python 3.10 or newer, then run:
 
 ```powershell
 dotnet restore FastXImageBridge.sln
@@ -148,7 +148,7 @@ dotnet format FastXImageBridge.sln --verify-no-changes --no-restore
 
 Tests do not require access to a live FastX environment.
 
-To produce a single-file executable that needs the .NET 8 Desktop Runtime:
+To produce a single-file executable that needs the .NET 10 Desktop Runtime:
 
 ```powershell
 dotnet publish src/FastXImageBridge/FastXImageBridge.csproj -c Release -r win-x64 --self-contained false -o publish
@@ -160,7 +160,7 @@ Use `--self-contained true` to include the runtime.
 
 Version tags matching `vMAJOR.MINOR.PATCH` produce two Windows x64 archives and `SHA256SUMS.txt`. For the `v1.0.0` release, the files are:
 
-- `fastx-image-bridge-1.0.0-win-x64-framework-dependent.zip` — smaller; requires the .NET 8 Desktop Runtime.
+- `fastx-image-bridge-1.0.0-win-x64-framework-dependent.zip` — smaller; requires the .NET 10 Desktop Runtime.
 - `fastx-image-bridge-1.0.0-win-x64-self-contained.zip` — larger; includes the .NET runtime.
 - `SHA256SUMS.txt` — uppercase SHA-256 values for both archives.
 

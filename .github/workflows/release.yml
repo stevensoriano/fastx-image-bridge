@@ -29,10 +29,10 @@ jobs:
             throw "Release tag must match vMAJOR.MINOR.PATCH exactly."
           }
 
-      - name: Setup .NET 8
+      - name: Setup .NET 10
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
 
       - name: Setup Python 3.13
         uses: actions/setup-python@v7
@@ -97,7 +97,7 @@ jobs:
           > [!WARNING]
           > **The Windows release artifacts are unsigned.** Verify the SHA-256 checksum before running either build.
 
-          - `fastx-image-bridge-$($version.Substring(1))-win-x64-framework-dependent.zip` requires the .NET 8 Desktop Runtime.
+          - `fastx-image-bridge-$($version.Substring(1))-win-x64-framework-dependent.zip` requires the .NET 10 Desktop Runtime.
           - `fastx-image-bridge-$($version.Substring(1))-win-x64-self-contained.zip` includes the .NET runtime.
 
           Verify after downloading all three release files:

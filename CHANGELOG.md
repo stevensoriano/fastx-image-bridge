@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The application targets .NET 10, the current long-term support release. .NET 8 reached end of support in November 2026. A framework-dependent build now needs the .NET 10 Desktop Runtime.
 - The startup error dialog names the invalid setting, or the line of `settings.json` that could not be parsed.
 - The remote helper logs a repeated clipboard read problem once instead of on every poll. An empty X11 clipboard no longer fills the diagnostic logs.
 

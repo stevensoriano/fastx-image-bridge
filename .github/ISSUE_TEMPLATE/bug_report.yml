@@ -24,7 +24,7 @@ body:
     id: dotnet-version
     attributes:
       label: .NET version
-      description: Output of dotnet --info or the installed .NET 8 Desktop Runtime version.
+      description: Output of dotnet --info or the installed .NET 10 Desktop Runtime version.
     validations:
       required: true
   - type: input

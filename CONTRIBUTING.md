@@ -7,7 +7,7 @@ Thank you for improving FastX Image Bridge. Participation is governed by the [Co
 Install:
 
 - Windows 10 or Windows 11.
-- The .NET 8 SDK.
+- The .NET 10 SDK.
 - Python 3.10 or newer.
 - PowerShell 7 for repository verification scripts.
 
